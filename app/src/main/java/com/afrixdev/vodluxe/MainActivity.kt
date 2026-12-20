@@ -1,128 +1,335 @@
 package com.afrixdev.vodluxe
 
-import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
+import android.content.Context
+import android.database.Cursor
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.view.ViewGroup
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
+import java.util.Locale
 
-private val Background = Color(0xFF09080F)
+private val Background = Color(0xFF0B0812)
+private val SurfaceDark = Color(0xFF191222)
 private val Purple = Color(0xFF9B5CFF)
 private val Pink = Color(0xFFFF4FA3)
-private val Glass = Color(0xFF211A30)
+private val TextWhite = Color(0xFFF5F0FA)
+private val TextGray = Color(0xFFAAA1B5)
 
-class MainActivity : ComponentActivity() {
+private enum class AppTab {
+    HOME, AUDIO, TV
+}
 
-    override fun onCreate(savedInstanceState: Bundle?) {
+private data class LocalMedia(
+    val uri: Uri,
+    val title: String,
+    val size: Long,
+    val extension: String,
+    val isVideo: Boolean
+)
+
+class MainActivity : androidx.activity.ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
 
-        setContent {
-            VodLuxeTheme {
-                VodLuxeScreen()
-            }
+        androidx.activity.compose.setContent {
+            VodLuxeApp()
         }
     }
 }
 
 @Composable
-fun VodLuxeTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Purple,
-            secondary = Pink,
-            background = Background,
-            surface = Glass
-        ),
-        content = content
-    )
-}
+fun VodLuxeApp() {
 
-data class VideoItem(
-    val title: String,
-    val duration: String,
-    val size: String,
-    val extension: String,
-    val color: Color
-)
+    val context = LocalContext.current
 
-private val sampleVideos = listOf(
-    VideoItem("Nature Cinematic", "04:32", "125 MB", "MP4", Purple),
-    VideoItem("Ocean Experience", "12:18", "340 MB", "MKV", Pink),
-    VideoItem("Night City", "08:45", "210 MB", "MP4", Color(0xFF3977FF)),
-    VideoItem("Space Journey", "15:20", "520 MB", "MOV", Color(0xFF12BFA5)),
-    VideoItem("Mountain Adventure", "06:15", "180 MB", "AVI", Color(0xFFFF9B42))
-)
+    var currentTab by remember { mutableStateOf(AppTab.HOME) }
+    var videos by remember { mutableStateOf(listOf<LocalMedia>()) }
+    var audios by remember { mutableStateOf(listOf<LocalMedia>()) }
+    var selectedMedia by remember { mutableStateOf<LocalMedia?>(null) }
 
-@Composable
-fun VodLuxeScreen() {
-    Scaffold(
-        containerColor = Background,
-        bottomBar = { BottomNavigationBar() }
-    ) { padding ->
+    val player = remember {
+        ExoPlayer.Builder(context).build()
+    }
+
+    DisposableEffect(player) {
+        onDispose {
+            player.release()
+        }
+    }
+
+    val videoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+
+        val newVideos = uris.mapNotNull { uri ->
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+
+            getMediaInfo(context, uri)?.takeIf { it.isVideo }
+        }
+
+        videos = (videos + newVideos).distinctBy { it.uri }
+    }
+
+    val audioPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+
+        val newAudios = uris.mapNotNull { uri ->
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+
+            getMediaInfo(context, uri)?.takeIf { !it.isVideo }
+        }
+
+        audios = (audios + newAudios).distinctBy { it.uri }
+    }
+
+    LaunchedEffect(selectedMedia?.uri) {
+
+        val media = selectedMedia
+
+        if (media != null) {
+            player.setMediaItem(MediaItem.fromUri(media.uri))
+            player.prepare()
+            player.playWhenReady = true
+        } else {
+            player.stop()
+            player.clearMediaItems()
+        }
+    }
+
+    MaterialTheme {
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .background(Background)
+                .padding(horizontal = 16.dp)
         ) {
 
-            TopHeader()
+            Spacer(Modifier.height(12.dp))
 
-            PlayerPreview()
+            Header()
 
-            Column(
-                modifier = Modifier.padding(horizontal = 18.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 20.dp, bottom = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            Spacer(Modifier.height(18.dp))
+
+            NavigationBar(
+                currentTab = currentTab,
+                onTabSelected = {
+                    currentTab = it
+                    selectedMedia = null
+                }
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            when (currentTab) {
+
+                AppTab.HOME -> {
+
+                    if (selectedMedia != null &&
+                        selectedMedia?.isVideo == true
+                    ) {
+                        VideoPlayerPanel(
+                            player = player,
+                            media = selectedMedia!!
+                        )
+
+                        Spacer(Modifier.height(14.dp))
+                    }
+
+                    SectionTitle("Récemment sélectionnées")
+
+                    Spacer(Modifier.height(10.dp))
+
+                    if (videos.isEmpty()) {
+                        Text(
+                            "Tes vidéos apparaîtront ici.",
+                            color = TextGray,
+                            fontSize = 13.sp
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            videos.take(8).forEach { media ->
+                                RecentCard(
+                                    media = media,
+                                    onClick = {
+                                        selectedMedia = media
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(20.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SectionTitle("Ma bibliothèque vidéo")
+
+                        Text(
+                            "${videos.size} fichiers",
+                            color = Pink,
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    Button(
+                        onClick = {
+                            videoPicker.launch(arrayOf("video/*"))
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Purple
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("＋ Ajouter des vidéos")
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    if (videos.isEmpty()) {
+                        EmptyLibrary(
+                            message = "Aucune vidéo sélectionnée."
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
+                        ) {
+                            items(videos) { media ->
+                                MediaCard(
+                                    media = media,
+                                    selected = selectedMedia?.uri == media.uri,
+                                    onClick = {
+                                        selectedMedia = media
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                AppTab.AUDIO -> {
+
+                    if (selectedMedia != null &&
+                        !selectedMedia!!.isVideo
+                    ) {
+                        AudioPlayerPanel(
+                            player = player,
+                            media = selectedMedia!!
+                        )
+
+                        Spacer(Modifier.height(16.dp))
+                    }
+
+                    SectionTitle("Ma bibliothèque audio")
+
+                    Spacer(Modifier.height(12.dp))
+
+                    Button(
+                        onClick = {
+                            audioPicker.launch(arrayOf("audio/*"))
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Pink
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("＋ Ajouter des fichiers audio")
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
                     Text(
-                        "Ma bibliothèque",
-                        color = Color.White,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Text(
-                        "${sampleVideos.size} vidéos",
-                        color = Purple,
+                        "${audios.size} fichiers audio",
+                        color = TextGray,
                         fontSize = 12.sp
                     )
-                }
-            }
 
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 18.dp,
-                    end = 18.dp,
-                    bottom = 20.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(sampleVideos) { video ->
-                    VideoCard(video)
+                    Spacer(Modifier.height(10.dp))
+
+                    if (audios.isEmpty()) {
+                        EmptyLibrary(
+                            message = "Aucun fichier audio sélectionné."
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
+                        ) {
+                            items(audios) { media ->
+                                MediaCard(
+                                    media = media,
+                                    selected = selectedMedia?.uri == media.uri,
+                                    onClick = {
+                                        selectedMedia = media
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                AppTab.TV -> {
+
+                    SectionTitle("Télévision")
+
+                    Spacer(Modifier.height(12.dp))
+
+                    EmptyLibrary(
+                        message = "Le module IPTV sera intégré dans la V3."
+                    )
                 }
             }
         }
@@ -130,319 +337,529 @@ fun VodLuxeScreen() {
 }
 
 @Composable
-fun TopHeader() {
+private fun Header() {
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .background(
+                    Purple.copy(alpha = 0.18f),
+                    RoundedCornerShape(13.dp)
+                )
+                .border(
+                    1.dp,
+                    Purple.copy(alpha = 0.6f),
+                    RoundedCornerShape(13.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                "V",
+                color = Pink,
+                fontSize = 25.sp,
+                fontWeight = FontWeight.Black
+            )
+        }
+
+        Spacer(Modifier.width(11.dp))
+
+        Column {
+            Text(
+                "VodLuxe",
+                color = TextWhite,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            Text(
+                "YOUR MEDIA EXPERIENCE",
+                color = TextGray,
+                fontSize = 9.sp,
+                letterSpacing = 1.5.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun NavigationBar(
+    currentTab: AppTab,
+    onTabSelected: (AppTab) -> Unit
+) {
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+            .background(
+                SurfaceDark,
+                RoundedCornerShape(15.dp)
+            )
+            .padding(5.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+
+        listOf(
+            AppTab.HOME to "⌂  Home",
+            AppTab.AUDIO to "♫  Audio",
+            AppTab.TV to "▣  TV"
+        ).forEach { (tab, label) ->
+
+            val selected = currentTab == tab
+
             Box(
                 modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .weight(1f)
                     .background(
-                        Brush.linearGradient(
-                            listOf(Purple, Pink)
-                        )
-                    ),
+                        if (selected) Purple.copy(alpha = 0.3f)
+                        else Color.Transparent,
+                        RoundedCornerShape(11.dp)
+                    )
+                    .clickable {
+                        onTabSelected(tab)
+                    }
+                    .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "V",
-                    fontSize = 25.sp,
-                    fontWeight = FontWeight.Black,
-                    color = Color.White
+                    label,
+                    color = if (selected) Pink else TextGray,
+                    fontWeight = if (selected) FontWeight.Bold
+                    else FontWeight.Normal,
+                    fontSize = 13.sp
                 )
             }
-
-            Spacer(modifier = Modifier.width(11.dp))
-
-            Column {
-                Text(
-                    "VodLuxe",
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White
-                )
-                Text(
-                    "PREMIUM VIDEO PLAYER",
-                    fontSize = 8.sp,
-                    color = Color.LightGray,
-                    letterSpacing = 1.5.sp
-                )
-            }
-        }
-
-        Surface(
-            shape = CircleShape,
-            color = Glass,
-            modifier = Modifier.border(
-                1.dp,
-                Purple.copy(alpha = 0.4f),
-                CircleShape
-            )
-        ) {
-            Text(
-                "⚙",
-                modifier = Modifier.padding(11.dp),
-                color = Color.White,
-                fontSize = 19.sp
-            )
         }
     }
 }
 
 @Composable
-fun PlayerPreview() {
+private fun SectionTitle(title: String) {
+
+    Text(
+        title,
+        color = TextWhite,
+        fontSize = 17.sp,
+        fontWeight = FontWeight.Bold
+    )
+}
+
+@Composable
+private fun RecentCard(
+    media: LocalMedia,
+    onClick: () -> Unit
+) {
+
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .width(135.dp)
+            .padding(end = 10.dp)
             .background(
-                Brush.linearGradient(
-                    listOf(
-                        Color(0xFF21152F),
-                        Color(0xFF100E18),
-                        Color(0xFF29142D)
-                    )
-                )
+                SurfaceDark,
+                RoundedCornerShape(13.dp)
             )
-            .border(
-                1.dp,
-                Purple.copy(alpha = 0.35f),
-                RoundedCornerShape(22.dp)
-            )
-            .padding(14.dp)
+            .clickable(onClick = onClick)
+            .padding(12.dp)
     ) {
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(185.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF08070C)),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    modifier = Modifier
-                        .size(58.dp)
-                        .clip(CircleShape)
-                        .background(Purple.copy(alpha = 0.2f))
-                        .border(1.dp, Purple, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("▶", color = Color.White, fontSize = 23.sp)
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Text(
-                    "VOTRE EXPÉRIENCE VIDÉO",
-                    color = Color.LightGray,
-                    fontSize = 10.sp,
-                    letterSpacing = 1.5.sp
-                )
-            }
-
-            Text(
-                "VODLUXE",
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(12.dp),
-                color = Purple,
-                fontWeight = FontWeight.Bold,
-                fontSize = 11.sp
-            )
-
-            Text(
-                "16:9",
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(12.dp),
-                color = Color.LightGray,
-                fontSize = 10.sp
-            )
-        }
-
-        Spacer(modifier = Modifier.height(13.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("00:00", color = Color.White, fontSize = 11.sp)
-            Text("Aucune vidéo sélectionnée", color = Color.LightGray, fontSize = 11.sp)
-            Text("00:00", color = Color.White, fontSize = 11.sp)
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-                .clip(CircleShape)
-                .background(Color.DarkGray)
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 13.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            PlayerButton("↶")
-            PlayerButton("◀")
-            PlayerButton("▶", true)
-            PlayerButton("▶")
-            PlayerButton("⛶")
-        }
-    }
-}
-
-@Composable
-fun PlayerButton(text: String, primary: Boolean = false) {
-    Box(
-        modifier = Modifier
-            .size(if (primary) 43.dp else 35.dp)
-            .clip(CircleShape)
-            .background(
-                if (primary) Purple
-                else Color.White.copy(alpha = 0.07f)
-            ),
-        contentAlignment = Alignment.Center
-    ) {
         Text(
-            text,
-            color = Color.White,
-            fontSize = if (primary) 20.sp else 16.sp
+            "▶",
+            color = Pink,
+            fontSize = 24.sp
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        Text(
+            media.title,
+            color = TextWhite,
+            fontSize = 12.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
 
 @Composable
-fun VideoCard(video: VideoItem) {
+private fun MediaCard(
+    media: LocalMedia,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(17.dp))
-            .background(Glass.copy(alpha = 0.85f))
+            .background(
+                SurfaceDark,
+                RoundedCornerShape(14.dp)
+            )
             .border(
                 1.dp,
-                Color.White.copy(alpha = 0.07f),
-                RoundedCornerShape(17.dp)
+                if (selected) Pink else Color.Transparent,
+                RoundedCornerShape(14.dp)
             )
-            .padding(11.dp),
+            .clickable(onClick = onClick)
+            .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
 
         Box(
             modifier = Modifier
-                .size(width = 100.dp, height = 68.dp)
-                .clip(RoundedCornerShape(11.dp))
+                .size(46.dp)
                 .background(
-                    Brush.linearGradient(
-                        listOf(video.color, Color(0xFF15111F))
-                    )
+                    Purple.copy(alpha = 0.2f),
+                    RoundedCornerShape(11.dp)
                 ),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                "▶",
-                color = Color.White,
-                fontSize = 23.sp
-            )
-
-            Text(
-                video.duration,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(5.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color.Black.copy(alpha = 0.8f))
-                    .padding(horizontal = 5.dp, vertical = 2.dp),
-                color = Color.White,
-                fontSize = 9.sp
+                if (media.isVideo) "▶" else "♫",
+                color = Pink,
+                fontSize = 21.sp
             )
         }
 
-        Spacer(modifier = Modifier.width(12.dp))
+        Spacer(Modifier.width(12.dp))
 
         Column(
             modifier = Modifier.weight(1f)
         ) {
+
             Text(
-                video.title,
-                color = Color.White,
+                media.title,
+                color = TextWhite,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
 
-            Spacer(modifier = Modifier.height(7.dp))
+            Spacer(Modifier.height(5.dp))
 
             Text(
-                "${video.size}  •  ${video.extension}",
-                color = Color.LightGray,
-                fontSize = 10.sp
-            )
-
-            Spacer(modifier = Modifier.height(7.dp))
-
-            Text(
-                "Vidéo locale",
-                color = Purple,
+                "${media.extension.uppercase()} • ${formatSize(media.size)}",
+                color = TextGray,
                 fontSize = 10.sp
             )
         }
 
         Text(
-            "⋮",
-            color = Color.White,
-            fontSize = 23.sp
+            "▶",
+            color = Pink,
+            fontSize = 18.sp
         )
     }
 }
 
 @Composable
-fun BottomNavigationBar() {
-    NavigationBar(
-        containerColor = Color(0xFF100D18),
-        contentColor = Color.White
+private fun EmptyLibrary(message: String) {
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 35.dp),
+        contentAlignment = Alignment.Center
     ) {
-        NavigationBarItem(
-            selected = true,
-            onClick = {},
-            icon = { Text("▣") },
-            label = { Text("Vidéos") }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+
+            Text(
+                "▱",
+                color = Purple,
+                fontSize = 42.sp
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            Text(
+                message,
+                color = TextGray,
+                fontSize = 12.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoPlayerPanel(
+    player: ExoPlayer,
+    media: LocalMedia
+) {
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                SurfaceDark,
+                RoundedCornerShape(16.dp)
+            )
+            .padding(10.dp)
+    ) {
+
+        AndroidView(
+            factory = { context ->
+                PlayerView(context).apply {
+                    this.player = player
+                    useController = true
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                    setShowNextButton(false)
+                    setShowPreviousButton(false)
+                }
+            },
+            update = {
+                it.player = player
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(210.dp)
         )
 
-        NavigationBarItem(
-            selected = false,
-            onClick = {},
-            icon = { Text("♡") },
-            label = { Text("Favoris") }
-        )
+        Spacer(Modifier.height(9.dp))
 
-        NavigationBarItem(
-            selected = false,
-            onClick = {},
-            icon = { Text("◷") },
-            label = { Text("Historique") }
-        )
-
-        NavigationBarItem(
-            selected = false,
-            onClick = {},
-            icon = { Text("⚙") },
-            label = { Text("Réglages") }
+        Text(
+            media.title,
+            color = TextWhite,
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
+}
+
+@Composable
+private fun AudioPlayerPanel(
+    player: ExoPlayer,
+    media: LocalMedia
+) {
+
+    var position by remember { mutableLongStateOf(0L) }
+    var duration by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(player) {
+        while (true) {
+            position = player.currentPosition.coerceAtLeast(0L)
+            duration = player.duration.takeIf { it > 0 } ?: 0L
+            delay(500)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                SurfaceDark,
+                RoundedCornerShape(16.dp)
+            )
+            .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+
+        Box(
+            modifier = Modifier
+                .size(95.dp)
+                .background(
+                    Purple.copy(alpha = 0.2f),
+                    CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                "♫",
+                color = Pink,
+                fontSize = 43.sp
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Text(
+            media.title,
+            color = TextWhite,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        Slider(
+            value = position.toFloat().coerceAtMost(
+                duration.toFloat().coerceAtLeast(1f)
+            ),
+            onValueChange = {
+                player.seekTo(it.toLong())
+            },
+            valueRange = 0f..duration.toFloat().coerceAtLeast(1f),
+            colors = SliderDefaults.colors(
+                thumbColor = Pink,
+                activeTrackColor = Purple
+            )
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(formatTime(position), color = TextGray, fontSize = 10.sp)
+            Text(formatTime(duration), color = TextGray, fontSize = 10.sp)
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+
+            IconButton(
+                onClick = {
+                    player.seekToPreviousMediaItem()
+                }
+            ) {
+                Text("|◀", color = TextWhite, fontSize = 19.sp)
+            }
+
+            IconButton(
+                onClick = {
+                    player.seekTo((player.currentPosition - 10000).coerceAtLeast(0))
+                }
+            ) {
+                Text("↶", color = TextWhite, fontSize = 23.sp)
+            }
+
+            IconButton(
+                onClick = {
+                    if (player.isPlaying) player.pause()
+                    else player.play()
+                },
+                modifier = Modifier
+                    .size(52.dp)
+                    .background(Purple, CircleShape)
+            ) {
+                Text(
+                    if (player.isPlaying) "Ⅱ" else "▶",
+                    color = Color.White,
+                    fontSize = 22.sp
+                )
+            }
+
+            IconButton(
+                onClick = {
+                    player.seekTo(player.currentPosition + 10000)
+                }
+            ) {
+                Text("↷", color = TextWhite, fontSize = 23.sp)
+            }
+
+            IconButton(
+                onClick = {
+                    player.seekToNextMediaItem()
+                }
+            ) {
+                Text("▶|", color = TextWhite, fontSize = 19.sp)
+            }
+        }
+    }
+}
+
+private fun getMediaInfo(
+    context: Context,
+    uri: Uri
+): LocalMedia? {
+
+    val resolver = context.contentResolver
+
+    var title = "Fichier multimédia"
+    var size = 0L
+
+    var cursor: Cursor? = null
+
+    try {
+        cursor = resolver.query(
+            uri,
+            null,
+            null,
+            null,
+            null
+        )
+
+        cursor?.use {
+            if (it.moveToFirst()) {
+
+                val nameIndex = it.getColumnIndex(
+                    OpenableColumns.DISPLAY_NAME
+                )
+
+                val sizeIndex = it.getColumnIndex(
+                    OpenableColumns.SIZE
+                )
+
+                if (nameIndex >= 0) {
+                    title = it.getString(nameIndex) ?: title
+                }
+
+                if (sizeIndex >= 0 && !it.isNull(sizeIndex)) {
+                    size = it.getLong(sizeIndex)
+                }
+            }
+        }
+
+    } catch (_: Exception) {
+    }
+
+    val mimeType = resolver.getType(uri) ?: ""
+
+    val extension = title
+        .substringAfterLast('.', "")
+        .ifBlank {
+            mimeType.substringAfter('/', "media")
+        }
+
+    val isVideo = mimeType.startsWith("video/")
+
+    return LocalMedia(
+        uri = uri,
+        title = title,
+        size = size,
+        extension = extension,
+        isVideo = isVideo
+    )
+}
+
+private fun formatSize(bytes: Long): String {
+
+    if (bytes <= 0) return "Taille inconnue"
+
+    val mb = bytes / (1024.0 * 1024.0)
+
+    return if (mb >= 1024) {
+        String.format(Locale.US, "%.2f Go", mb / 1024)
+    } else {
+        String.format(Locale.US, "%.1f Mo", mb)
+    }
+}
+
+private fun formatTime(milliseconds: Long): String {
+
+    val totalSeconds = milliseconds / 1000
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+
+    return String.format(
+        Locale.US,
+        "%02d:%02d",
+        minutes,
+        seconds
+    )
 }
