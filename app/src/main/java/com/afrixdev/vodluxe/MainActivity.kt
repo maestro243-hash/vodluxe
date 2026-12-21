@@ -549,12 +549,7 @@ private fun TvScreen() {
 }
 
 @Composable
-private fun SmallPill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Box(modifier.clip(RoundedCornerShape(50)).background(Panel2).border(1.dp, Line, RoundedCornerShape(50)).clickable(onClick = onClick).padding(horizontal = 13.dp, vertical = 9.dp), contentAlignment = Alignment.Center) {
-        Text(text, color = White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-    }
-}
-
+private fun SmallPill(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
 private fun formatSize(bytes: Long): String = when {
     bytes >= 1024L * 1024L * 1024L -> String.format(Locale.ROOT, "%.2f Go", bytes / (1024.0 * 1024.0 * 1024.0))
     bytes >= 1024L * 1024L -> String.format(Locale.ROOT, "%.1f Mo", bytes / (1024.0 * 1024.0))
