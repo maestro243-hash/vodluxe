@@ -1,9 +1,9 @@
 package com.afrixdev.vodluxe
 
-import android.content.Context
-import android.database.Cursor
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.net.Uri
-import android.provider.OpenableColumns
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,10 +30,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.afrixdev.vodluxe.data.MediaRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private val Background = Color(0xFF0B0812)
@@ -52,7 +54,8 @@ private data class LocalMedia(
     val title: String,
     val size: Long,
     val extension: String,
-    val isVideo: Boolean
+    val isVideo: Boolean,
+    val duration: Long = 0L
 )
 
 class MainActivity : androidx.activity.ComponentActivity() {
@@ -74,66 +77,95 @@ fun VodLuxeApp() {
     var videos by remember { mutableStateOf(listOf<LocalMedia>()) }
     var audios by remember { mutableStateOf(listOf<LocalMedia>()) }
     var selectedMedia by remember { mutableStateOf<LocalMedia?>(null) }
+    val videoPlayer = remember { ExoPlayer.Builder(context).build() }
+    val audioPlayer = remember { ExoPlayer.Builder(context).build() }
 
-    val player = remember {
-        ExoPlayer.Builder(context).build()
-    }
-
-    DisposableEffect(player) {
+    DisposableEffect(videoPlayer, audioPlayer) {
         onDispose {
-            player.release()
+            videoPlayer.release()
+            audioPlayer.release()
         }
     }
 
-    val videoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
+    var refreshLibrary by remember { mutableStateOf(false) }
 
-        val newVideos = uris.mapNotNull { uri ->
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {
-            }
-
-            getMediaInfo(context, uri)?.takeIf { it.isVideo }
-        }
-
-        videos = (videos + newVideos).distinctBy { it.uri }
-    }
-
-    val audioPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-
-        val newAudios = uris.mapNotNull { uri ->
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {
-            }
-
-            getMediaInfo(context, uri)?.takeIf { !it.isVideo }
-        }
-
-        audios = (audios + newAudios).distinctBy { it.uri }
-    }
-
-    LaunchedEffect(selectedMedia?.uri) {
-
-        val media = selectedMedia
-
-        if (media != null) {
-            player.setMediaItem(MediaItem.fromUri(media.uri))
-            player.prepare()
-            player.playWhenReady = true
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        val hasMediaPermission = if (Build.VERSION.SDK_INT >= 34) {
+            context.checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
+                context.checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED ||
+                context.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+        } else if (Build.VERSION.SDK_INT >= 33) {
+            context.checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
+                context.checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
         } else {
-            player.stop()
-            player.clearMediaItems()
+            context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+        refreshLibrary = hasMediaPermission
+    }
+
+    LaunchedEffect(Unit) {
+        val permissions = when {
+            Build.VERSION.SDK_INT >= 34 -> arrayOf(
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_AUDIO,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            )
+            Build.VERSION.SDK_INT >= 33 -> arrayOf(
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_AUDIO
+            )
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+
+        val missing = permissions.filter {
+            context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+
+        if (missing.isEmpty()) {
+            refreshLibrary = true
+        } else {
+            permissionLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    LaunchedEffect(refreshLibrary) {
+        if (refreshLibrary) {
+            val scanned = withContext(Dispatchers.IO) {
+                MediaRepository.scanVideos(context) to MediaRepository.scanAudios(context)
+            }
+            videos = scanned.first.map {
+                LocalMedia(it.uri, it.title, it.size, it.extension, true, it.duration)
+            }
+            audios = scanned.second.map {
+                LocalMedia(it.uri, it.title, it.size, it.extension, false, it.duration)
+            }
+            refreshLibrary = false
+        }
+    }
+
+    LaunchedEffect(selectedMedia?.uri, videos, audios) {
+        val selected = selectedMedia
+        if (selected == null) {
+            videoPlayer.stop()
+            videoPlayer.clearMediaItems()
+            audioPlayer.stop()
+            audioPlayer.clearMediaItems()
+        } else if (selected.isVideo) {
+            audioPlayer.pause()
+            val playlist = videos.map { MediaItem.fromUri(it.uri) }
+            val index = videos.indexOfFirst { it.uri == selected.uri }.coerceAtLeast(0)
+            videoPlayer.setMediaItems(playlist, index, 0L)
+            videoPlayer.prepare()
+            videoPlayer.playWhenReady = true
+        } else {
+            videoPlayer.pause()
+            val playlist = audios.map { MediaItem.fromUri(it.uri) }
+            val index = audios.indexOfFirst { it.uri == selected.uri }.coerceAtLeast(0)
+            audioPlayer.setMediaItems(playlist, index, 0L)
+            audioPlayer.prepare()
+            audioPlayer.playWhenReady = true
         }
     }
 
@@ -170,7 +202,7 @@ fun VodLuxeApp() {
                         selectedMedia?.isVideo == true
                     ) {
                         VideoPlayerPanel(
-                            player = player,
+                            player = videoPlayer,
                             media = selectedMedia!!
                         )
 
@@ -222,24 +254,9 @@ fun VodLuxeApp() {
 
                     Spacer(Modifier.height(10.dp))
 
-                    Button(
-                        onClick = {
-                            videoPicker.launch(arrayOf("video/*"))
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Purple
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("＋ Ajouter des vidéos")
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-
                     if (videos.isEmpty()) {
                         EmptyLibrary(
-                            message = "Aucune vidéo sélectionnée."
+                            message = "Aucune vidéo trouvée sur cet appareil."
                         )
                     } else {
                         LazyColumn(
@@ -265,7 +282,7 @@ fun VodLuxeApp() {
                         !selectedMedia!!.isVideo
                     ) {
                         AudioPlayerPanel(
-                            player = player,
+                            player = audioPlayer,
                             media = selectedMedia!!
                         )
 
@@ -275,19 +292,6 @@ fun VodLuxeApp() {
                     SectionTitle("Ma bibliothèque audio")
 
                     Spacer(Modifier.height(12.dp))
-
-                    Button(
-                        onClick = {
-                            audioPicker.launch(arrayOf("audio/*"))
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Pink
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("＋ Ajouter des fichiers audio")
-                    }
 
                     Spacer(Modifier.height(14.dp))
 
@@ -301,7 +305,7 @@ fun VodLuxeApp() {
 
                     if (audios.isEmpty()) {
                         EmptyLibrary(
-                            message = "Aucun fichier audio sélectionné."
+                            message = "Aucun fichier audio trouvé sur cet appareil."
                         )
                     } else {
                         LazyColumn(
@@ -542,7 +546,7 @@ private fun MediaCard(
             Spacer(Modifier.height(5.dp))
 
             Text(
-                "${media.extension.uppercase()} • ${formatSize(media.size)}",
+                "${media.extension.uppercase()} • ${formatSize(media.size)} • ${formatTime(media.duration)}",
                 color = TextGray,
                 fontSize = 10.sp
             )
@@ -612,8 +616,6 @@ private fun VideoPlayerPanel(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     )
-                    setShowNextButton(false)
-                    setShowPreviousButton(false)
                 }
             },
             update = {
@@ -771,70 +773,6 @@ private fun AudioPlayerPanel(
             }
         }
     }
-}
-
-private fun getMediaInfo(
-    context: Context,
-    uri: Uri
-): LocalMedia? {
-
-    val resolver = context.contentResolver
-
-    var title = "Fichier multimédia"
-    var size = 0L
-
-    var cursor: Cursor? = null
-
-    try {
-        cursor = resolver.query(
-            uri,
-            null,
-            null,
-            null,
-            null
-        )
-
-        cursor?.use {
-            if (it.moveToFirst()) {
-
-                val nameIndex = it.getColumnIndex(
-                    OpenableColumns.DISPLAY_NAME
-                )
-
-                val sizeIndex = it.getColumnIndex(
-                    OpenableColumns.SIZE
-                )
-
-                if (nameIndex >= 0) {
-                    title = it.getString(nameIndex) ?: title
-                }
-
-                if (sizeIndex >= 0 && !it.isNull(sizeIndex)) {
-                    size = it.getLong(sizeIndex)
-                }
-            }
-        }
-
-    } catch (_: Exception) {
-    }
-
-    val mimeType = resolver.getType(uri) ?: ""
-
-    val extension = title
-        .substringAfterLast('.', "")
-        .ifBlank {
-            mimeType.substringAfter('/', "media")
-        }
-
-    val isVideo = mimeType.startsWith("video/")
-
-    return LocalMedia(
-        uri = uri,
-        title = title,
-        size = size,
-        extension = extension,
-        isVideo = isVideo
-    )
 }
 
 private fun formatSize(bytes: Long): String {
